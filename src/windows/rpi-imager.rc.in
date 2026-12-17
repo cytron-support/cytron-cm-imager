@@ -1,0 +1,26 @@
+#include <windows.h>
+
+IDI_ICON1 ICON DISCARDABLE "../src/icons/rpi-imager.ico"
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "rpi-imager.manifest"
+
+1 VERSIONINFO
+FILEVERSION @IMAGER_VERSION_MAJOR@,@IMAGER_VERSION_MINOR@,@IMAGER_VERSION_PATCH@,@IMAGER_VERSION_TWEAK@
+PRODUCTVERSION @IMAGER_VERSION_MAJOR@,@IMAGER_VERSION_MINOR@,@IMAGER_VERSION_PATCH@,@IMAGER_VERSION_TWEAK@
+{
+    BLOCK "StringFileInfo"
+    {
+        BLOCK "040904b0"
+        {
+            VALUE "CompanyName",     "@RPI_IMAGER_PUBLISHER_ORG@"
+            VALUE "FileDescription", "Cytron CM Imager"
+            VALUE "ProductName",     "Cytron CM Imager"
+            VALUE "FileVersion",     "@IMAGER_VERSION_STR@"
+            VALUE "ProductVersion",  "@IMAGER_VERSION_STR@"
+        }
+    }
+    BLOCK "VarFileInfo"
+    {
+        VALUE "Translation", 0x409, 1252
+    }
+}
+

@@ -1,0 +1,81 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: rpi-imager
+Source: 
+
+Files: *
+Copyright: 2020 Raspberry Pi Ltd
+License: Apache-2.0
+
+Files: src/dependencies/drivelist/*
+Copyright: 2017 Balena.io 
+License: Apache-2.0
+
+Files: src/dependencies/sha256crypt/*
+Copyright: Released into the Public Domain by Ulrich Drepper
+License: public-domain
+
+Files: src/dependencies/qrcodegen/*
+Copyright: Project Nayuki
+License: Expat
+
+Files: src/windows/ChineseSimplified.isl
+Copyright: 1997-2026 Jordan Russell
+           2000-2026 Martijn Laan
+Comment: Inno Setup translation maintained by Zhenghan Yang; Windows installer only
+License: InnoSetup
+ Permission is granted to anyone to use this software for any purpose, including commercial
+ applications, and to alter and redistribute it, provided that the following conditions are met:
+ .
+ 1. All redistributions of source code files must retain all copyright notices that are currently
+ in place, and this list of conditions without modification.
+ .
+ 2. All redistributions in binary form must retain all occurrences of the above copyright notice
+ and web site addresses that are currently in place (for example, in the About boxes).
+ .
+ 3. The origin of this software must not be misrepresented; you must not claim that you wrote
+ the original software. If you use this software to distribute a product, an acknowledgment
+ in the product documentation would be appreciated but is not required.
+ .
+ 4. Modified versions in source or binary form must be plainly marked as such, and must not
+ be misrepresented as being the original software.
+
+Files-Excluded: src/dependencies/cmcurl/* src/dependencies/cmliblzma/* src/dependencies/fat32format/* src/dependencies/libarchive-3.4.1/* src/dependencies/zlib-1.2.11/*
+Comment: Not used in Linux build (depending on the official packages instead) 
+
+License: Apache-2.0
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+ .
+ https://www.apache.org/licenses/LICENSE-2.0
+ .
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+ .
+ On Debian systems, the complete text of the Apache version 2.0 license
+ can be found in "/usr/share/common-licenses/Apache-2.0".
+
+License: public-domain
+ SHA256-based Unix crypt implementation.
+ Released into the Public Domain by Ulrich Drepper
+
+License: Expat
+ Permission is hereby granted, free of charge, to any person obtaining a copy of
+ this software and associated documentation files (the "Software"), to deal in
+ the Software without restriction, including without limitation the rights to
+ use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+ the Software, and to permit persons to whom the Software is furnished to do so,
+ subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

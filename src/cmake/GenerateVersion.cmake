@@ -1,0 +1,133 @@
+# GenerateVersion.cmake — run at build time via add_custom_target
+# Writes a C++ header and a CMake include file derived from `git describe`.
+#
+# Expected -D inputs:
+#   GIT_EXECUTABLE   — path to git
+#   SOURCE_DIR       — repo root (for git describe)
+#   OUTPUT_DIR       — directory for generated files
+
+find_package(Git QUIET)
+
+set(VERSION_STR "0.0.0-unknown")
+
+if(GIT_EXECUTABLE)
+    # Only release tags count. Without --match, `git describe` takes whichever
+    # tag is nearest, so a developer marking their own working branch becomes
+    # the product version -- and IMAGER_VERSION_STR feeds the update check,
+    # which reads an unparseable version as "older than everything" and offers
+    # an upgrade to whatever the server lists. Both prefixes are allowed
+    # because this repository carries 1.6.1 as well as v1.6.2.
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
+                --match "v[0-9]*" --match "[0-9]*"
+        WORKING_DIRECTORY "${SOURCE_DIR}"
+        OUTPUT_VARIABLE GIT_DESCRIBE
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE GIT_RESULT
+    )
+    if(GIT_RESULT EQUAL 0 AND GIT_DESCRIBE)
+        set(VERSION_STR "${GIT_DESCRIBE}")
+    endif()
+endif()
+
+# Cytron: a cytron-version.txt file beside the sources (e.g. 1.0.0-beta) overrides git describe.
+if(EXISTS "${SOURCE_DIR}/cytron-version.txt")
+    file(STRINGS "${SOURCE_DIR}/cytron-version.txt" _cytron_ver LIMIT_COUNT 1)
+    if(_cytron_ver)
+        set(VERSION_STR "${_cytron_ver}")
+    endif()
+endif()
+
+# When the source was committed, as seconds since the epoch. No real clock
+# can be earlier, so a machine with nothing to set its time -- embedded has
+# no timesyncd, and a board without an RTC battery boots at 1970 -- can tell
+# a clock that cannot be right from one that might be. The commit rather than
+# the build time keeps the output reproducible. A tarball build has no git,
+# and Debian's SOURCE_DATE_EPOCH is the changelog date, which serves equally.
+# 0 means unknown, and no floor.
+set(SOURCE_EPOCH 0)
+if(GIT_EXECUTABLE)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" log -1 --format=%ct
+        WORKING_DIRECTORY "${SOURCE_DIR}"
+        OUTPUT_VARIABLE GIT_COMMIT_EPOCH
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE GIT_EPOCH_RESULT
+    )
+    if(GIT_EPOCH_RESULT EQUAL 0 AND GIT_COMMIT_EPOCH MATCHES "^[0-9]+$")
+        set(SOURCE_EPOCH "${GIT_COMMIT_EPOCH}")
+    endif()
+endif()
+if(SOURCE_EPOCH EQUAL 0 AND "$ENV{SOURCE_DATE_EPOCH}" MATCHES "^[0-9]+$")
+    set(SOURCE_EPOCH "$ENV{SOURCE_DATE_EPOCH}")
+endif()
+
+# Parse numeric version components (e.g. v2.0.0-rc4-60-geac7c2f0 → 2, 0, 0, 0)
+#
+# The fourth component is optional and exists for hotfix tags such as v2.0.11.1.
+# It must be carried through: Windows FILEVERSION and the assembly manifest are
+# built from these numbers, so truncating to three would make a hotfix report
+# the same file version as the release it fixes, and anything keyed on that
+# (winget, SCCM, inventory tooling, crash triage) could not tell them apart.
+string(REGEX MATCH "^v?([0-9]+)\\.([0-9]+)\\.([0-9]+)(\\.([0-9]+))?" _match "${VERSION_STR}")
+if(_match)
+    set(VERSION_MAJOR "${CMAKE_MATCH_1}")
+    set(VERSION_MINOR "${CMAKE_MATCH_2}")
+    set(VERSION_PATCH "${CMAKE_MATCH_3}")
+    # CMAKE_MATCH_4 is the optional ".N" wrapper; CMAKE_MATCH_5 is the N itself.
+    # Quote the reference: a group that did not participate leaves CMAKE_MATCH_5
+    # unset, and an unquoted `if(VAR STREQUAL "")` would then compare the literal
+    # name rather than the value, silently yielding an empty tweak.
+    if("${CMAKE_MATCH_5}" STREQUAL "")
+        set(VERSION_TWEAK 0)
+    else()
+        set(VERSION_TWEAK "${CMAKE_MATCH_5}")
+    endif()
+else()
+    set(VERSION_MAJOR 0)
+    set(VERSION_MINOR 0)
+    set(VERSION_PATCH 0)
+    set(VERSION_TWEAK 0)
+endif()
+
+# Helper: write file only when content actually changed, so downstream build
+# steps (compiler, resource compiler, linker) don't rebuild unnecessarily.
+function(write_if_changed path content)
+    if(EXISTS "${path}")
+        file(READ "${path}" old)
+        if("${old}" STREQUAL "${content}")
+            return()
+        endif()
+    endif()
+    file(WRITE "${path}" "${content}")
+endfunction()
+
+# 1) C++ header — consumed via #include "imager_version.h"
+set(HEADER_CONTENT "\
+#pragma once
+#define IMAGER_VERSION_STR \"${VERSION_STR}\"
+#define IMAGER_SOURCE_EPOCH ${SOURCE_EPOCH}LL
+")
+write_if_changed("${OUTPUT_DIR}/imager_version.h" "${HEADER_CONTENT}")
+
+# Release asset names (imager_2.0.12.exe) carry the version without the
+# tag's "v"; IMAGER_VERSION_STR keeps it for the update check.
+string(REGEX REPLACE "^v" "" FILE_VERSION "${VERSION_STR}")
+
+# 2) CMake include file — consumed by ConfigureVersionedFile.cmake at build
+#    time so that platform templates (.rc.in, .plist.in, etc.) get the fresh
+#    version without a re-configure.
+set(CMAKE_CONTENT "\
+# Auto-generated by GenerateVersion.cmake — do not edit
+set(IMAGER_VERSION_STR \"${VERSION_STR}\")
+set(IMAGER_FILE_VERSION \"${FILE_VERSION}\")
+set(IMAGER_VERSION_MAJOR ${VERSION_MAJOR})
+set(IMAGER_VERSION_MINOR ${VERSION_MINOR})
+set(IMAGER_VERSION_PATCH ${VERSION_PATCH})
+set(IMAGER_VERSION_TWEAK ${VERSION_TWEAK})
+")
+write_if_changed("${OUTPUT_DIR}/imager_version_vars.cmake" "${CMAKE_CONTENT}")
+
+message(STATUS "Build-time version: ${VERSION_STR}")

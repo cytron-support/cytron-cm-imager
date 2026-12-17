@@ -1,0 +1,84 @@
+#!/usr/bin/make -f
+export DH_VERBOSE = 1
+export SOURCE_DATE_EPOCH := $(shell dpkg-parsechangelog -STimestamp 2>/dev/null)
+
+PACKAGES := $(shell dh_listpackages)
+
+VERSION_DIR := $(CURDIR)/debian/tmp/version
+CONFIGURE_VERSIONED := $(CURDIR)/src/cmake/ConfigureVersionedFile.cmake
+GENERATE_VERSION := $(CURDIR)/src/cmake/GenerateVersion.cmake
+STAGE_APPIMAGES := $(CURDIR)/debian/stage-appimages.sh
+
+%:
+	dh $@
+
+.PHONY: clean prune-build-tree
+clean:
+	@$(MAKE) -f debian/rules prune-build-tree
+
+prune-build-tree:
+	rm -rf debian/rpi-imager debian/rpi-imager-cli debian/rpi-imager-embedded \
+		debian/rpi-imager-amd64 debian/.debhelper debian/tmp \
+		debian/com.raspberrypi.rpi-imager.metainfo.xml
+	rm -f debian/files debian/*.substvars debian/*.debhelper.log \
+		debian/debhelper-build-stamp debian/*debhelper*
+# Only the AppImage and embedded scripts' own build trees: any other
+# build-* here is a developer's, and the source package comes from
+# git archive, so leaving one cannot reach it.
+	rm -rf build-x86_64 build-aarch64 build-armhf build-cli-* build-embedded-*
+	rm -f rpi-imager-embedded*.deb qt/language_filters.json \
+		src/.qmlls.ini
+	rm -f tools/performance/*.html
+	@parent="$$(cd .. && pwd)"; \
+		rm -rf "$$parent"/$$(basename "$(CURDIR)").orig.*
+
+.PHONY: override_dh_strip
+override_dh_strip:
+	dh_strip --exclude=rpi-imager
+
+# SBOMs stay plain JSON so scanners read them in place.
+.PHONY: override_dh_compress
+override_dh_compress:
+	dh_compress -X.json
+
+# Desktop/cli packages ship self-contained AppImages; skip shlib scanning
+# (also avoids needing cross-arch objdump when packaging amd64 on arm64).
+.PHONY: override_dh_makeshlibs override_dh_shlibdeps
+override_dh_makeshlibs:
+ifneq (,$(filter rpi-imager-embedded,$(PACKAGES)))
+	dh_makeshlibs
+endif
+
+override_dh_shlibdeps:
+ifneq (,$(filter rpi-imager-embedded,$(PACKAGES)))
+	dh_shlibdeps
+endif
+
+.PHONY: override_dh_clean
+override_dh_clean:
+	@$(MAKE) -f debian/rules prune-build-tree
+
+.PHONY: override_dh_auto_build
+override_dh_auto_build:
+ifneq (,$(filter rpi-imager,$(PACKAGES)))
+	mkdir -p $(VERSION_DIR)
+	cmake -DSOURCE_DIR=$(CURDIR) -DOUTPUT_DIR=$(VERSION_DIR) \
+		-DGIT_EXECUTABLE=$$(command -v git) \
+		-P $(GENERATE_VERSION)
+	cmake -DVERSION_VARS_FILE=$(VERSION_DIR)/imager_version_vars.cmake \
+		-DINPUT=$(CURDIR)/debian/com.raspberrypi.rpi-imager.metainfo.xml.in \
+		-DOUTPUT=$(CURDIR)/debian/com.raspberrypi.rpi-imager.metainfo.xml \
+		-P $(CONFIGURE_VERSIONED)
+	$(STAGE_APPIMAGES) desktop
+endif
+ifneq (,$(filter rpi-imager-cli,$(PACKAGES)))
+	$(STAGE_APPIMAGES) cli
+endif
+
+override_dh_auto_install:
+	dh_auto_install
+ifneq (,$(filter rpi-imager-embedded,$(PACKAGES)))
+	mkdir -p debian/rpi-imager-embedded
+	cp -a debroot-embedded-*/opt debian/rpi-imager-embedded/
+	cp -a debroot-embedded-*/usr debian/rpi-imager-embedded/
+endif

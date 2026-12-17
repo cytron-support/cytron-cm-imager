@@ -1,0 +1,37 @@
+# ThreadSanitizer suppressions for an uninstrumented Qt.
+#
+# TSan cannot see synchronisation inside a library it did not instrument, so
+# every QThread::wait() and every implicitly-shared QString refcount looks
+# like a race. Building Qt with -fsanitize=thread removes the need for this
+# file, and qt/build-qt.sh --sanitize=thread will do it -- but that is a
+# ~50-hour build on four cores, so these suppressions are what makes a TSan
+# run of the suite readable in the meantime.
+#
+# Deliberately narrow: each entry names Qt's own frames, never ours. If a
+# report goes through our code it is still reported.
+
+# Refcount traffic on implicitly-shared Qt containers.
+race:QArrayDataPointer
+race:QBasicAtomicInteger
+race:QtPrivate::RefCount
+
+# Thread teardown: QThread::wait() joins, but TSan cannot observe the edge.
+race:QThreadPrivate
+race:QThread::wait
+race:QWaitCondition
+race:QMutex
+
+# Qt's event dispatcher and object machinery.
+race:QCoreApplicationPrivate
+race:QObjectPrivate
+race:QEventDispatcher
+
+# Per-thread bookkeeping Qt allocates on the worker and frees on the main
+# thread after the join. TSan marks the worker "(finished)", which is the
+# tell: the happens-before edge exists and sits inside libQt6Core. Seen at
+# test-discovery time, where it is worse than noise -- CatchAddTests runs the
+# binary to list its cases, TSan's exit code 66 fails the step, and the build
+# stops with no tests registered for that target.
+race:QThreadData
+race:initBindingStatus
+race:QThreadStorageData

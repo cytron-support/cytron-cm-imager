@@ -1,0 +1,366 @@
+#!/bin/bash
+
+# Simple DMG creation using create-dmg tool
+# This replaces the complex AppleScript-based approach with a reliable solution
+
+set -e
+
+# Configuration  
+APP_NAME="Raspberry Pi Imager"
+PROJECT_NAME="@CMAKE_PROJECT_NAME@"
+SOURCE_APP_PATH="@CMAKE_BINARY_DIR@/${PROJECT_NAME}.app"
+DMG_APP_PATH="@CMAKE_BINARY_DIR@/${APP_NAME}.app"
+FINAL_DMG_PATH="@CMAKE_BINARY_DIR@/imager_@IMAGER_FILE_VERSION@.dmg"
+DMG_BACKGROUND_PATH="@CMAKE_BINARY_DIR@/dmg_background.png"
+SIGNING_IDENTITY="@IMAGER_SIGNING_IDENTITY@"
+SHOULD_NOTARIZE="@IMAGER_NOTARIZE_APP@"
+KEYCHAIN_PROFILE="@IMAGER_NOTARIZE_KEYCHAIN_PROFILE@"
+
+echo "Creating styled DMG using create-dmg..."
+
+# Show configuration
+echo "Configuration:"
+echo "  Source App: $SOURCE_APP_PATH"
+echo "  DMG App: $DMG_APP_PATH"
+echo "  Output: $FINAL_DMG_PATH"
+echo "  Signing Identity: ${SIGNING_IDENTITY:-'(not set)'}"
+echo "  Notarize: ${SHOULD_NOTARIZE:-'OFF'}"
+echo "  Keychain Profile: ${KEYCHAIN_PROFILE:-'(not set)'}"
+echo ""
+
+# Check if create-dmg is installed
+if ! command -v create-dmg &> /dev/null; then
+    echo "Error: create-dmg is not installed."
+    echo "Please install it using: brew install create-dmg"
+    echo "Or download from: https://github.com/create-dmg/create-dmg"
+    exit 1
+fi
+
+# Verify source app bundle exists
+if [ ! -d "$SOURCE_APP_PATH" ]; then
+    echo "Error: Source app bundle not found at $SOURCE_APP_PATH"
+    exit 1
+fi
+
+# Copy app bundle with display name for DMG
+echo "Copying app bundle with display name..."
+rm -rf "$DMG_APP_PATH"
+cp -R "$SOURCE_APP_PATH" "$DMG_APP_PATH"
+
+# The source bundle was deployed and pruned at build time; deploying again
+# here would restore what the pruning removed.
+
+# Validate and clean up problematic symlinks under QML tree (targets that don't exist or escape the bundle)
+echo "Validating symlinks under QML directory..."
+QML_DIR="$DMG_APP_PATH/Contents/Resources/qml"
+if [ -d "$QML_DIR" ]; then
+    find "$QML_DIR" -type l -print0 | while IFS= read -r -d '' LINK; do
+        RESOLVED=$(python3 - "$LINK" <<'PY'
+import os, sys
+link=sys.argv[1]
+try:
+    target=os.readlink(link)
+except OSError:
+    print('')
+    sys.exit(0)
+if not target:
+    print('')
+    sys.exit(0)
+if os.path.isabs(target):
+    p=os.path.normpath(target)
+else:
+    p=os.path.normpath(os.path.join(os.path.dirname(link), target))
+print(p)
+PY
+)
+        # Skip if unable to resolve
+        if [ -z "$RESOLVED" ]; then
+            continue
+        fi
+        case "$RESOLVED" in
+            "$DMG_APP_PATH"/*)
+                # Inside app bundle; remove only if broken
+                if [ ! -e "$RESOLVED" ]; then
+                    echo "Removing broken symlink: $LINK -> (missing) $RESOLVED"
+                    rm -f "$LINK"
+                fi
+                ;;
+            *)
+                # Points outside the app bundle — remove
+                echo "Removing external symlink: $LINK -> $RESOLVED"
+                rm -f "$LINK"
+                ;;
+        esac
+    done
+fi
+
+# Sign the deployed app bundle if signing identity is provided
+if [ -n "$SIGNING_IDENTITY" ] && [ "$SIGNING_IDENTITY" != "NONE" ] && [ "$SIGNING_IDENTITY" != "" ]; then
+    echo "Signing the deployed app bundle..."
+    echo "Signing identity: $SIGNING_IDENTITY"
+    
+    # Sign all the frameworks first
+    find "$DMG_APP_PATH" -name "*.framework" -type d | while read framework; do
+        echo "Signing framework: $framework"
+        codesign --force --verify --verbose --sign "$SIGNING_IDENTITY" --timestamp --options runtime "$framework" || {
+            echo "Warning: Failed to sign framework $framework"
+        }
+    done
+    
+    # Sign all dylibs
+    find "$DMG_APP_PATH" -name "*.dylib" -type f | while read dylib; do
+        echo "Signing dylib: $dylib"
+        codesign --force --verify --verbose --sign "$SIGNING_IDENTITY" --timestamp --options runtime "$dylib" || {
+            echo "Warning: Failed to sign dylib $dylib"
+        }
+    done
+
+    # Sign the privileged helper executable (rpi-imager-writer).
+    # SMAppService requires the helper to be signed by the same Team ID
+    # as the main app, with hardened runtime enabled. We sign it before
+    # the parent bundle so the bundle's seal includes it.
+    HELPER_PATH="$DMG_APP_PATH/Contents/MacOS/rpi-imager-writer"
+    if [ -f "$HELPER_PATH" ]; then
+        echo "Signing privileged helper: $HELPER_PATH"
+        codesign --force --verify --verbose --sign "$SIGNING_IDENTITY" \
+                 --timestamp --options runtime "$HELPER_PATH" || {
+            echo "Error: Failed to sign privileged helper"
+            exit 1
+        }
+        echo "✓ Privileged helper signed"
+    else
+        echo "Note: no privileged helper found at $HELPER_PATH (skipping)"
+    fi
+fi
+
+# Sealing the bundle covers the SBOM, so it is written between the two
+# signing passes; the main executable and CodeResources change after it.
+"@CMAKE_COMMAND@" -DSBOM_INPUTS="@RPI_IMAGER_SBOM_INPUTS@" \
+    -DSBOM_HASH_ROOT="$DMG_APP_PATH" \
+    -DSBOM_SCAN_ROOT="$DMG_APP_PATH/Contents" \
+    -DSBOM_COPY_DIRS="$DMG_APP_PATH/Contents/Resources/sbom" \
+    -DSBOM_HASH_EXCLUDE="Contents/MacOS/${PROJECT_NAME};Contents/_CodeSignature/CodeResources" \
+    -DSBOM_LIFECYCLE=post-build \
+    -P "@RPI_IMAGER_SBOM_GENERATOR@" || {
+    echo "Error: failed to write the SBOM"
+    exit 1
+}
+
+if [ -n "$SIGNING_IDENTITY" ] && [ "$SIGNING_IDENTITY" != "NONE" ] && [ "$SIGNING_IDENTITY" != "" ]; then
+    # Sign the main app bundle
+    echo "Signing main app bundle: $DMG_APP_PATH"
+    
+    # Location alone: the hardened runtime withholds it otherwise, and with
+    # it the Wi-Fi network name. It needs no provisioning profile; the
+    # entitlements that do are still left out.
+    CODESIGN_CMD=(codesign --force --verify --verbose --sign "$SIGNING_IDENTITY" --timestamp --options runtime
+                  --entitlements "@CMAKE_CURRENT_SOURCE_DIR@/mac/rpi-imager.entitlements" "$DMG_APP_PATH")
+    
+    "${CODESIGN_CMD[@]}" || {
+        echo "Error: Failed to sign main app bundle"
+        exit 1
+    }
+    
+    echo "✓ App bundle signed successfully"
+else
+    echo "No signing identity provided, skipping app bundle signing"
+fi
+
+# Remove existing DMG and background image to force regeneration
+rm -f "$FINAL_DMG_PATH"
+rm -f "$DMG_BACKGROUND_PATH"
+
+# Generate background image fresh each time
+echo "Generating DMG background image..."
+"@CMAKE_CURRENT_SOURCE_DIR@/mac/generate_dmg_background.sh" "$DMG_BACKGROUND_PATH" "@IMAGER_VERSION_STR@" || {
+    echo "Warning: Failed to generate background image, proceeding without custom background"
+}
+
+# Create DMG using create-dmg
+echo "Creating DMG with create-dmg..."
+
+# Build create-dmg command
+CREATE_DMG_CMD=(
+    create-dmg
+    # LZMA, against create-dmg's zlib default: ~30% off a download made once
+    # by many, for ten seconds per release.  macOS 10.15 can mount it.
+    --format ULMO
+    --volname "Raspberry Pi Imager @IMAGER_VERSION_STR@"
+    --window-pos 200 120
+    --window-size 600 400
+    --icon-size 128
+    --icon "${APP_NAME}.app" 150 200
+    --app-drop-link 450 200
+)
+
+# Add background image if it exists
+if [ -f "$DMG_BACKGROUND_PATH" ]; then
+    echo "Using custom background image: $DMG_BACKGROUND_PATH"
+    CREATE_DMG_CMD+=(--background "$DMG_BACKGROUND_PATH")
+else
+    echo "No custom background image found, using default"
+fi
+
+# Add output path and source
+CREATE_DMG_CMD+=("$FINAL_DMG_PATH" "$DMG_APP_PATH")
+
+# Execute create-dmg (this will create the DMG)
+echo "Running create-dmg with command:"
+echo "${CREATE_DMG_CMD[*]}"
+"${CREATE_DMG_CMD[@]}" || {
+    echo "Error: create-dmg failed"
+    exit 1
+}
+
+# Verify DMG was created
+if [ ! -f "$FINAL_DMG_PATH" ]; then
+    echo "Error: DMG was not created at $FINAL_DMG_PATH"
+    exit 1
+fi
+
+echo "✓ DMG created successfully: $FINAL_DMG_PATH"
+
+# Sign the DMG container itself if a signing identity is configured.
+# notarytool requires the submission to be signed; without this step
+# notarisation submission fails with "The signature of the binary is
+# invalid".
+if [ -n "$SIGNING_IDENTITY" ] && [ "$SIGNING_IDENTITY" != "NONE" ] && [ "$SIGNING_IDENTITY" != "" ]; then
+    echo "Signing DMG container: $FINAL_DMG_PATH"
+    codesign --force --sign "$SIGNING_IDENTITY" --timestamp "$FINAL_DMG_PATH" || {
+        echo "Error: Failed to sign DMG container"
+        exit 1
+    }
+    echo "✓ DMG container signed"
+fi
+
+# Pre-flight notarisation prerequisites check. Catches structural
+# problems before we burn time on a notarytool round-trip.
+preflight_notarisation_ready() {
+    local app="$1"
+    local helper="$app/Contents/MacOS/rpi-imager-writer"
+
+    # 1. App bundle deep-verifies.
+    if ! codesign --verify --deep --strict --verbose=0 "$app" 2>/dev/null; then
+        echo "PREFLIGHT FAIL: bundle does not deep-verify"
+        codesign --verify --deep --strict --verbose=2 "$app" || true
+        return 1
+    fi
+
+    # 2. Helper present + has hardened runtime.
+    if [ ! -f "$helper" ]; then
+        echo "PREFLIGHT FAIL: privileged helper missing at $helper"
+        return 1
+    fi
+    if ! codesign -dvv "$helper" 2>&1 | grep -q "flags=.*runtime"; then
+        echo "PREFLIGHT FAIL: helper not signed with hardened runtime"
+        codesign -dvv "$helper" 2>&1 | head -5
+        return 1
+    fi
+
+    # 3. Helper team identifier matches app team identifier.
+    local app_team helper_team
+    app_team=$(codesign -dvv "$app" 2>&1 | grep TeamIdentifier | awk -F= '{print $2}')
+    helper_team=$(codesign -dvv "$helper" 2>&1 | grep TeamIdentifier | awk -F= '{print $2}')
+    if [ "$app_team" != "$helper_team" ] || [ -z "$app_team" ]; then
+        echo "PREFLIGHT FAIL: app team ($app_team) != helper team ($helper_team)"
+        return 1
+    fi
+
+    # 4. SMAppService plist present.
+    if [ ! -f "$app/Contents/Library/LaunchDaemons/com.raspberrypi.rpi-imager.writer.plist" ]; then
+        echo "PREFLIGHT FAIL: SMAppService plist missing"
+        return 1
+    fi
+
+    return 0
+}
+
+if [ -n "$SIGNING_IDENTITY" ] && [ "$SIGNING_IDENTITY" != "NONE" ] && [ "$SIGNING_IDENTITY" != "" ]; then
+    echo "Running notarisation pre-flight checks..."
+    if ! preflight_notarisation_ready "$DMG_APP_PATH"; then
+        echo "Error: pre-flight checks failed; refusing to submit to notarytool"
+        exit 1
+    fi
+    echo "✓ pre-flight passed"
+fi
+
+# Notarize and staple if requested
+if [ "$SHOULD_NOTARIZE" = "ON" ] && [ -n "$KEYCHAIN_PROFILE" ] && [ "$KEYCHAIN_PROFILE" != "" ]; then
+    echo "Submitting DMG for notarization using keychain profile '$KEYCHAIN_PROFILE'..."
+    if ! xcrun notarytool --version >/dev/null 2>&1; then
+        echo "Error: xcrun notarytool not available. Install Xcode command line tools and configure credentials."
+        exit 1
+    fi
+
+    echo "Submitting and waiting for notarization to complete..."
+    xcrun notarytool submit "$FINAL_DMG_PATH" --keychain-profile "$KEYCHAIN_PROFILE" --wait || {
+        echo "Error: Notarization failed"
+        exit 1
+    }
+
+    echo "Stapling notarization ticket to DMG..."
+    xcrun stapler staple "$FINAL_DMG_PATH" || {
+        echo "Error: Stapling failed"
+        exit 1
+    }
+
+    echo "Validating stapled DMG..."
+    xcrun stapler validate "$FINAL_DMG_PATH" || echo "Warning: stapler validate reported issues"
+    echo "✓ DMG notarized and stapled"
+
+    echo "Assessing app inside DMG with Gatekeeper (spctl)..."
+    # macOS 26 deprecated hdiutil attach/detach for diskutil image.  Prefer the
+    # replacement where it exists; earlier build machines have only the
+    # original.  diskutil also verifies the checksum -noverify skipped.
+    if diskutil image >/dev/null 2>&1; then
+        dmg_attach() { diskutil image attach "$1" --nobrowse --readOnly --mountPoint "$2" >/dev/null; }
+        dmg_detach() { diskutil eject "$1" >/dev/null; }
+    else
+        dmg_attach() { hdiutil attach "$1" -nobrowse -readonly -noverify -mountpoint "$2" >/dev/null; }
+        dmg_detach() { hdiutil detach "$1" >/dev/null; }
+    fi
+
+    MOUNT_DIR=$(mktemp -d)
+    if dmg_attach "$FINAL_DMG_PATH" "$MOUNT_DIR"; then
+        APP_IN_DMG="$MOUNT_DIR/${APP_NAME}.app"
+        if [ ! -d "$APP_IN_DMG" ]; then
+            echo "Error: Mounted DMG does not contain expected app at $APP_IN_DMG"
+            dmg_detach "$MOUNT_DIR" || true
+            rmdir "$MOUNT_DIR" >/dev/null 2>&1 || true
+            exit 1
+        fi
+        if ! spctl -a -vvv --type execute "$APP_IN_DMG"; then
+            echo "Error: Gatekeeper assessment failed for app inside DMG"
+            dmg_detach "$MOUNT_DIR" || true
+            rmdir "$MOUNT_DIR" >/dev/null 2>&1 || true
+            exit 1
+        fi
+        dmg_detach "$MOUNT_DIR" || true
+        rmdir "$MOUNT_DIR" >/dev/null 2>&1 || true
+    else
+        # This is the gate, not diagnostics: an unmountable DMG means the
+        # assessment never ran, which must not read as a release that passed.
+        echo "Error: Could not mount DMG for Gatekeeper assessment"
+        rmdir "$MOUNT_DIR" >/dev/null 2>&1 || true
+        exit 1
+    fi
+ fi
+ 
+ # Last, as stapling changes the DMG, and before the bundle it hashes goes.
+ "@CMAKE_COMMAND@" -DSBOM_INPUTS="@RPI_IMAGER_SBOM_INPUTS@" \
+     -DSBOM_HASH_ROOT="$DMG_APP_PATH" \
+     -DSBOM_SCAN_ROOT="$DMG_APP_PATH/Contents" \
+     -DSBOM_COPY_DIRS= -DSBOM_HASH_EXCLUDE= \
+     -DSBOM_OUTPUT_DIR="$(dirname "$FINAL_DMG_PATH")" \
+     -DSBOM_ARTEFACT="$FINAL_DMG_PATH" \
+     -DSBOM_LIFECYCLE=post-build \
+     -P "@RPI_IMAGER_SBOM_GENERATOR@" || {
+     echo "Error: failed to write the SBOM beside the DMG"
+     exit 1
+ }
+
+ # Clean up temporary app bundle copy
+ echo "Cleaning up temporary app bundle..."
+ rm -rf "$DMG_APP_PATH"
+ 
+ exit 0 

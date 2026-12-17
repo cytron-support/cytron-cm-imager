@@ -1,0 +1,95 @@
+name: Bug Report
+description: Something went wrong flashing a Compute Module with Cytron CM Imager
+title: "[BUG]: "
+labels: ["bug", "triage"]
+projects: []
+assignees: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please check the
+        troubleshooting table in doc/user-guide.md first.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Shown in the window title, e.g. "Cytron CM Imager 1.0.0-beta".
+    validations:
+      required: true
+  - type: input
+    id: host-os-version
+    attributes:
+      label: Windows version
+      placeholder: ex Windows 11 24H2
+    validations:
+      required: true
+  - type: dropdown
+    id: board
+    attributes:
+      label: Which Compute Module?
+      options:
+        - Compute Module 5 (eMMC)
+        - Compute Module 5 Lite
+        - Compute Module 4 (eMMC)
+        - Compute Module 4 Lite
+    validations:
+      required: true
+  - type: input
+    id: carrier
+    attributes:
+      label: Carrier board
+      placeholder: ex Raspberry Pi CM5 IO Board, Cytron <model>
+    validations:
+      required: true
+  - type: dropdown
+    id: storage-device
+    attributes:
+      label: Which storage were you writing to?
+      options:
+        - eMMC on the module
+        - NVMe SSD on the carrier board
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where did it stop?
+      options:
+        - Banner stayed on "waiting for USB boot"
+        - Error while loading the mass-storage gadget
+        - Banner said "ready" but no drive appeared
+        - Writing or verifying failed
+        - Board did not boot after writing
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: target-os-version
+    attributes:
+      label: Selected OS
+      placeholder: ex Raspberry Pi OS (64-bit) Trixie, or "Custom"
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: The boot switch was at 1 (BOOT) and the board was powered on after setting it.
+        - label: I used a data USB cable connected directly (no hub).
+        - label: I was using OS customisation (hostname, user, Wi-Fi...).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Run `cytron-cm-imager.exe --log-file %TEMP%\cm-imager.log --debug`, reproduce,
+        and paste the log. For write failures also paste %TEMP%\cytron-cm-imager-helper.log.
+      render: shell
